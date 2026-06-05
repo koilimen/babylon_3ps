@@ -12,6 +12,20 @@ camera.upperBetaLimit = Math.PI / 2.2;
 camera.lowerRadiusLimit = 5;
 camera.upperRadiusLimit = 25;
 
+// Слушатель mousemove для вращения камеры
+canvas.addEventListener('mousemove', (e) => {
+    if (canvas.contains(e.relatedTarget) || canvas === e.target) {
+        const sensitivity = 0.002;
+        camera.alpha -= e.movementX * sensitivity;
+        camera.beta -= e.movementY * sensitivity;
+    }
+});
+// Обработчики для захвата курсора
+canvas.addEventListener('click', () => {
+    if (!document.pointerLockElement) {
+        canvas.requestPointerLock();
+    }
+});
 // Создание света
 const light = new BABYLON.HemisphericLight("light", new BABYLON.Vector3(0, 1, 0), scene);
 light.intensity = 0.7;
