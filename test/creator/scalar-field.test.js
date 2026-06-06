@@ -1,47 +1,75 @@
 import { describe, it, expect } from 'vitest';
-import { fieldAt, fieldBounds } from '../../src/creator/scalar-field.js';
-import { createCreature } from '../../src/creator/creature-model.js';
+import { buildField, sampleField, fieldBounds } from '../../src/creator/scalar-field.js';
+import { buildCreature } from '../../src/creator/creature-build.js';
+import { createCreature, setParam } from '../../src/creator/creature-model.js';
 
-const oneJoint = { joints: [{ x: 0, y: 0, z: 0, radius: 1 }] };
-const twoJoints = { joints: [{ x: 0, y: 0, z: -1, radius: 1 }, { x: 0, y: 0, z: 1, radius: 1 }] };
+// Минимальная «ручная» геометрия для точечных проверок ядра поля.
+const twoJoint = {
+    spine: [
+        { x: 0, y: 0, z: -1, radius: 1, kind: 'spine' },
+        { x: 0, y: 0, z: 1, radius: 1, kind: 'head' },
+    ],
+    limbs: [],
+    eyes: [],
+    mouth: null,
+};
 
-describe('fieldAt', () => {
-    it('высоко у центра сустава, низко вдали', () => {
-        const near = fieldAt(0.1, 0, 0, oneJoint);
-        const far = fieldAt(10, 0, 0, oneJoint);
-        expect(near).toBeGreaterThan(1);
-        expect(far).toBeLessThan(0.1);
+describe('scalar-field (ядро)', () => {
+    it('высоко у оси кости, низко вдали', () => {
+        const f = buildField(twoJoint);
+        expect(sampleField(f, 0, 0, 0)).toBeGreaterThan(1);
+        expect(sampleField(f, 10, 0, 0)).toBeLessThan(0.1);
     });
 
-    it('одиночный сустав: поверхность (f=1) примерно на радиусе', () => {
-        // f = r^2/d^2 = 1 при d = r = 1.
-        expect(fieldAt(1, 0, 0, oneJoint)).toBeCloseTo(1, 1);
+    it('между суставами вклад костей складывается (блендинг)', () => {
+        const f = buildField(twoJoint);
+        // На оси ровно между суставами поле заметно выше вклада одной кости.
+        expect(sampleField(f, 0, 0, 0)).toBeGreaterThan(1);
     });
 
-    it('между двумя суставами поле повышено (блендинг)', () => {
-        // На оси между суставами вклад обеих костей складывается -> заметно выше 0.
-        const mid = fieldAt(0, 0, 0, twoJoints);
-        expect(mid).toBeGreaterThan(1);
-    });
-
-    it('пустая модель даёт 0', () => {
-        expect(fieldAt(0, 0, 0, { joints: [] })).toBe(0);
+    it('вычитающий рот понижает поле в своей точке', () => {
+        const built = buildCreature(createCreature('quadruped'));
+        const withMouth = buildField(built);
+        const noMouth = buildField({ ...built, mouth: null });
+        const m = built.mouth.a;
+        const pHere = sampleField(withMouth, m.x, m.y, m.z);
+        const pNoMouth = sampleField(noMouth, m.x, m.y, m.z);
+        expect(pHere).toBeLessThan(pNoMouth);
     });
 });
 
-describe('fieldBounds', () => {
-    it('бокс покрывает все суставы с запасом радиуса', () => {
-        const b = fieldBounds(oneJoint);
-        expect(b.min.x).toBeLessThan(-1);
-        expect(b.max.x).toBeGreaterThan(1);
+describe('scalar-field (существо)', () => {
+    it('поле включает ноги: точка у бедра — внутри поверхности (f > iso)', () => {
+        const built = buildCreature(createCreature('quadruped'));
+        const f = buildField(built);
+        const hip = built.limbs.find((l) => l.kind === 'leg').joints[0];
+        expect(sampleField(f, hip.x, hip.y, hip.z)).toBeGreaterThan(1);
+    });
+
+    it('симметрия поля по X (зеркальные точки дают равное значение)', () => {
+        const built = buildCreature(createCreature('quadruped'));
+        const f = buildField(built);
+        const hip = built.limbs.find((l) => l.kind === 'leg' && l.side === 'R').joints[0];
+        const left = sampleField(f, -hip.x, hip.y, hip.z);
+        const right = sampleField(f, hip.x, hip.y, hip.z);
+        expect(left).toBeCloseTo(right, 6);
+    });
+
+    it('fieldBounds охватывает стопы и голову', () => {
+        const built = buildCreature(createCreature('quadruped'));
+        const b = fieldBounds(built);
+        const head = built.spine[built.spine.length - 1];
+        const foot = built.limbs.find((l) => l.kind === 'leg').joints[2];
+        expect(b.max.z).toBeGreaterThan(head.z);
+        expect(b.min.y).toBeLessThan(foot.y);
         expect(b.min.x).toBeLessThan(b.max.x);
     });
 
-    it('для дефолтного существа бокс охватывает крайние суставы', () => {
-        const model = createCreature();
-        const b = fieldBounds(model);
-        const zs = model.joints.map((j) => j.z);
-        expect(b.min.z).toBeLessThan(Math.min(...zs));
-        expect(b.max.z).toBeGreaterThan(Math.max(...zs));
+    it('бокс растёт при удлинении тела', () => {
+        const m = createCreature('quadruped');
+        const small = fieldBounds(buildCreature(m));
+        setParam(m, 'body', 'length', m.body.length + 2);
+        const big = fieldBounds(buildCreature(m));
+        expect(big.max.z - big.min.z).toBeGreaterThan(small.max.z - small.min.z);
     });
 });

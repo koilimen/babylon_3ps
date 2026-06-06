@@ -1,7 +1,10 @@
-// Скалярное поле существа из метаболов вдоль костей (капсульные сегменты между
-// соседними суставами). Чистый модуль без Babylon. Поверхность — там, где
-// поле = isolevel (по умолчанию 1). Ядро метабола: (r^2)/(d^2) — классическое,
-// высоко у оси кости, спадает с расстоянием; радиус r интерполируется вдоль кости.
+// Скалярное поле существа из метаболов вдоль всех костей (позвоночник, голова,
+// конечности) — капсульные сегменты между соседними суставами. Рот — вычитающий
+// сегмент (карман-впадина). Чистый модуль без Babylon. Поверхность — там, где
+// поле = isolevel. Ядро метабола: (r^2)/(d^2), радиус r интерполируется вдоль кости.
+//
+// Чтобы не пересобирать список сегментов на каждый из resolution^3 семплов,
+// сначала вызывают buildField(built) (один раз на перестройку), затем sampleField.
 
 const EPS = 1e-4;
 
@@ -18,47 +21,74 @@ function closestT(px, py, pz, ax, ay, az, bx, by, bz) {
     return t;
 }
 
-// Значение поля в точке (x, y, z) для модели существа.
-export function fieldAt(x, y, z, model) {
-    const j = model.joints;
-    if (j.length === 0) return 0;
+// Вклад одной капсулы (сегмента a→b с интерполяцией радиуса) в точке.
+function capsuleContribution(x, y, z, seg) {
+    const t = closestT(x, y, z, seg.ax, seg.ay, seg.az, seg.bx, seg.by, seg.bz);
+    const cx = seg.ax + t * (seg.bx - seg.ax);
+    const cy = seg.ay + t * (seg.by - seg.ay);
+    const cz = seg.az + t * (seg.bz - seg.az);
+    const dx = x - cx;
+    const dy = y - cy;
+    const dz = z - cz;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    const r = seg.ar + t * (seg.br - seg.ar);
+    return (r * r) / (d2 + EPS);
+}
 
-    if (j.length === 1) {
-        const dx = x - j[0].x;
-        const dy = y - j[0].y;
-        const dz = z - j[0].z;
-        const d2 = dx * dx + dy * dy + dz * dz;
-        return (j[0].radius * j[0].radius) / (d2 + EPS);
+// Превращает цепочку суставов [{x,y,z,radius}] в массив сегментов-капсул.
+function chainToSegments(joints, out) {
+    for (let i = 0; i < joints.length - 1; i++) {
+        const a = joints[i];
+        const b = joints[i + 1];
+        out.push({ ax: a.x, ay: a.y, az: a.z, ar: a.radius, bx: b.x, by: b.y, bz: b.z, br: b.radius });
+    }
+    return out;
+}
+
+// Собирает поле из геометрии существа: аддитивные сегменты (тело + конечности)
+// и вычитающие (рот). Возвращает { positive, negative, bounds }.
+export function buildField(built, k = 2.0) {
+    const positive = [];
+    chainToSegments(built.spine, positive);
+    for (const limb of built.limbs) chainToSegments(limb.joints, positive);
+
+    const negative = [];
+    if (built.mouth) {
+        const m = built.mouth;
+        negative.push({ ax: m.a.x, ay: m.a.y, az: m.a.z, ar: m.a.radius, bx: m.b.x, by: m.b.y, bz: m.b.z, br: m.b.radius });
     }
 
+    return { positive, negative, bounds: fieldBounds(built, k) };
+}
+
+// Значение поля в точке: сумма аддитивных метаболов минус вычитающие.
+export function sampleField(field, x, y, z) {
     let sum = 0;
-    for (let i = 0; i < j.length - 1; i++) {
-        const a = j[i];
-        const b = j[i + 1];
-        const t = closestT(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z);
-        const cx = a.x + t * (b.x - a.x);
-        const cy = a.y + t * (b.y - a.y);
-        const cz = a.z + t * (b.z - a.z);
-        const dx = x - cx;
-        const dy = y - cy;
-        const dz = z - cz;
-        const d2 = dx * dx + dy * dy + dz * dz;
-        const r = a.radius + t * (b.radius - a.radius);
-        sum += (r * r) / (d2 + EPS);
-    }
+    const pos = field.positive;
+    for (let i = 0; i < pos.length; i++) sum += capsuleContribution(x, y, z, pos[i]);
+    const neg = field.negative;
+    for (let i = 0; i < neg.length; i++) sum -= capsuleContribution(x, y, z, neg[i]);
     return sum;
 }
 
-// Ограничивающий бокс поля: суставы ± radius * k, чтобы внутри гарантированно
-// был «воздух» вокруг поверхности (иначе marching cubes не замкнёт меш).
-export function fieldBounds(model, k = 2.0) {
-    const j = model.joints;
-    if (j.length === 0) {
+// Все «положительные» суставы (тело + конечности) — для расчёта бокса и т.п.
+function positiveJoints(built) {
+    const pts = [...built.spine];
+    for (const limb of built.limbs) pts.push(...limb.joints);
+    return pts;
+}
+
+// Ограничивающий бокс поля: суставы ± radius * k, чтобы вокруг поверхности был
+// «воздух» (иначе marching cubes не замкнёт меш). Рот (вычитающий) и глаза
+// (отдельный меш) на бокс не влияют.
+export function fieldBounds(built, k = 2.0) {
+    const pts = positiveJoints(built);
+    if (pts.length === 0) {
         return { min: { x: -1, y: -1, z: -1 }, max: { x: 1, y: 1, z: 1 } };
     }
     let minX = Infinity, minY = Infinity, minZ = Infinity;
     let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-    for (const p of j) {
+    for (const p of pts) {
         const pad = p.radius * k;
         minX = Math.min(minX, p.x - pad);
         minY = Math.min(minY, p.y - pad);
